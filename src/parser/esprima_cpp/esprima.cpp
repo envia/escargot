@@ -1742,7 +1742,7 @@ public:
     }
 
     template <class ASTBuilder>
-    ASTNode parseClassFieldInitializer(ASTBuilder& builder, const AtomicString& className, const AtomicString& fieldName, size_t debuggerLineStart)
+    ASTNode parseClassFieldInitializer(ASTBuilder& builder, const AtomicString& fieldName, size_t debuggerLineStart)
     {
         ASSERT(this->match(Substitution));
 
@@ -1754,7 +1754,7 @@ public:
         this->context->allowArguments = false;
         this->context->allowSuperProperty = true;
 
-        ASTNode expr = this->parseAssignmentExpressionAndWrapIntoArrowFunction(builder, className, fieldName, debuggerLineStart);
+        ASTNode expr = this->parseAssignmentExpressionAndWrapIntoArrowFunction(builder, fieldName, debuggerLineStart);
         this->consumeSemicolon();
 
         this->context->allowArguments = previousAllowArguments;
@@ -1764,7 +1764,7 @@ public:
     }
 
     template <class ASTBuilder>
-    ASTNode parseClassStaticInitializer(ASTBuilder& builder, const AtomicString& className, size_t debuggerLineStart)
+    ASTNode parseClassStaticInitializer(ASTBuilder& builder, size_t debuggerLineStart)
     {
         UNUSED_VARIABLE(debuggerLineStart);
 
@@ -1772,15 +1772,6 @@ public:
         if (!this->isParsingSingleFunction) {
             BEGIN_FUNCTION_SCANNING(AtomicString());
             auto startNode = this->createNode();
-
-            if (className.string()->length()) {
-                // insert optional paramter name
-                this->currentScopeContext->m_functionLength = 1;
-                this->currentScopeContext->m_parameterCount = 1;
-                this->currentScopeContext->m_parameters.resizeWithUninitializedValues(1);
-                this->currentScopeContext->m_parameters[0] = className;
-                this->currentScopeContext->insertVarName(className, 0, true, true, true);
-            }
 
             this->currentScopeContext->m_functionStartLOC.index = startNode.index;
             this->currentScopeContext->m_functionStartLOC.column = startNode.column;
@@ -3614,7 +3605,7 @@ public:
     }
 
     template <class ASTBuilder>
-    ASTNode parseAssignmentExpressionAndWrapIntoArrowFunction(ASTBuilder& builder, const AtomicString& paramName, const AtomicString& fieldName, size_t debuggerLineStart)
+    ASTNode parseAssignmentExpressionAndWrapIntoArrowFunction(ASTBuilder& builder, const AtomicString& fieldName, size_t debuggerLineStart)
     {
         UNUSED_VARIABLE(debuggerLineStart);
 
@@ -3622,15 +3613,6 @@ public:
         if (!this->isParsingSingleFunction) {
             BEGIN_FUNCTION_SCANNING(AtomicString());
             auto startNode = this->createNode();
-
-            if (paramName.string()->length()) {
-                // insert optional paramter name
-                this->currentScopeContext->m_functionLength = 1;
-                this->currentScopeContext->m_parameterCount = 1;
-                this->currentScopeContext->m_parameters.resizeWithUninitializedValues(1);
-                this->currentScopeContext->m_parameters[0] = paramName;
-                this->currentScopeContext->insertVarName(paramName, 0, true, true, true);
-            }
 
             this->currentScopeContext->m_functionStartLOC.index = startNode.index;
             this->currentScopeContext->m_functionStartLOC.column = startNode.column;
@@ -6066,7 +6048,7 @@ public:
     typedef VectorWithInlineStorage<12, ClassPrivateNameData, std::allocator<ClassPrivateNameData>> ParserClassPrivateNameVector;
 
     template <class ASTBuilder>
-    ASTNode parseClassElement(ASTBuilder& builder, ASTNode& constructor, bool hasSuperClass, const AtomicString& className,
+    ASTNode parseClassElement(ASTBuilder& builder, ASTNode& constructor, bool hasSuperClass,
                               size_t& instanceFieldInitSize, size_t& staticFieldInitSize,
                               ParserClassPrivateNameVector& privateNames)
     {
@@ -6106,7 +6088,7 @@ public:
                 debuggerLineStart = token->lineNumber;
 #endif /* ESCARGOT_DEBUGGER */
                 if (this->match(LeftBrace)) {
-                    value = this->parseClassStaticInitializer(builder, className, debuggerLineStart);
+                    value = this->parseClassStaticInitializer(builder, debuggerLineStart);
                     return this->finalize(node, builder.createClassElementNode(keyNode, value, ClassElementNode::Kind::StaticInitializer, false, true, false));
                 }
                 mayMethodStartNode = this->createNode();
@@ -6170,7 +6152,7 @@ public:
             } else if (this->match(Substitution)) {
                 kind = ClassElementNode::Kind::Field;
                 AtomicString fieldName = !computed && keyNode->isIdentifier() ? keyNode->asIdentifier()->name() : AtomicString();
-                value = this->parseClassFieldInitializer(builder, isStatic ? className : AtomicString(), fieldName, debuggerLineStart);
+                value = this->parseClassFieldInitializer(builder, fieldName, debuggerLineStart);
             } else if (this->match(SemiColon) || this->match(RightBrace)) {
                 auto metaNode = this->createNode();
                 if (this->match(SemiColon)) {
@@ -6417,7 +6399,7 @@ public:
     }
 
     template <class ASTBuilder>
-    ASTNode parseClassBody(ASTBuilder& builder, bool hasSuperClass, MetaNode& endNode, const AtomicString& className)
+    ASTNode parseClassBody(ASTBuilder& builder, bool hasSuperClass, MetaNode& endNode)
     {
         MetaNode node = this->createNode();
 
@@ -6442,7 +6424,7 @@ public:
             if (this->match(SemiColon)) {
                 this->nextToken();
             } else {
-                ASTNode classElement = this->parseClassElement(builder, constructor, hasSuperClass, className,
+                ASTNode classElement = this->parseClassElement(builder, constructor, hasSuperClass,
                                                                instanceFieldInitSize, staticFieldInitSize, privateNames);
                 if (classElement) {
                     body.append(this->allocator, classElement);
@@ -6522,7 +6504,7 @@ public:
         }
 
         MetaNode endNode;
-        ASTNode classBody = this->parseClassBody(builder, hasSuperClass, endNode, id);
+        ASTNode classBody = this->parseClassBody(builder, hasSuperClass, endNode);
 
         this->context->strict = previousStrict;
         closeBlock(classBlockContext);
@@ -7198,16 +7180,6 @@ public:
 
         if (UNLIKELY(this->codeBlock->isOneExpressionOnlyVirtualArrowFunctionExpression() || this->codeBlock->isFunctionBodyOnlyVirtualArrowFunctionExpression())) {
             params = builder.createStatementContainer();
-
-            if (this->codeBlock->parameterNames().size()) {
-                // static field initialization case
-                // add a virtual argument for class constructor
-                ASSERT(this->codeBlock->parameterNames().size() == 1);
-
-                Node* param = builder.createIdentifierNode(this->codeBlock->parameterNames()[0]);
-                InitializeParameterExpressionNode* init = this->finalize(node, builder.createInitializeParameterExpressionNode(param, 0));
-                params->appendChild(this->finalize(node, builder.createExpressionStatementNode(init)));
-            }
 
             auto previousLabelSet = std::move(this->context->labelSet);
             bool previousInIteration = this->context->inIteration;
