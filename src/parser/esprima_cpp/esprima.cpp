@@ -1750,15 +1750,18 @@ public:
 
         const bool previousAllowArguments = this->context->allowArguments;
         const bool previousAllowSuperProperty = this->context->allowSuperProperty;
+        const bool previousAllowNewTarget = this->context->allowNewTarget;
 
         this->context->allowArguments = false;
         this->context->allowSuperProperty = true;
+        this->context->allowNewTarget = true;
 
         ASTNode expr = this->parseAssignmentExpressionAndWrapIntoArrowFunction(builder, className, fieldName, debuggerLineStart);
         this->consumeSemicolon();
 
         this->context->allowArguments = previousAllowArguments;
         this->context->allowSuperProperty = previousAllowSuperProperty;
+        this->context->allowNewTarget = previousAllowNewTarget;
 
         return expr;
     }
