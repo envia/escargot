@@ -405,7 +405,7 @@ private:
 
 class RegExpStringIteratorObject : public IteratorObject {
 public:
-    RegExpStringIteratorObject(ExecutionState& state, bool global, bool unicode, RegExpObject* regexp, String* string);
+    RegExpStringIteratorObject(ExecutionState& state, bool global, bool unicode, Object* regexp, String* string);
 
     virtual bool isRegExpStringIteratorObject() const override
     {
@@ -426,7 +426,7 @@ private:
     bool m_isGlobal;
     bool m_isUnicode;
     bool m_isDone;
-    CompressibleHeapPointer<RegExpObject> m_regexp;
+    CompressibleHeapPointer<Object> m_regexp;
     CompressibleHeapPointer<String> m_string;
 };
 
