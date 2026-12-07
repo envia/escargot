@@ -1051,6 +1051,13 @@ public:
         return EnvironmentRecord::GetBindingValueResult();
     }
 
+    // A binding that is kept in a register has a register index, not an index
+    // of heapStorage(), so the by-name functions below treat it as absent, the
+    // way FunctionEnvironmentRecordOnStack does for every binding. Its accesses
+    // are resolved when the bytecode is generated. A by-name lookup can still
+    // arrive here with such a name: a parameter initializer cannot see the
+    // variables of the function body, and when an outer scope is dynamic it
+    // searches for its name at run time, starting from this record.
     virtual EnvironmentRecord::GetBindingValueResult getBindingValue(ExecutionState& state, const AtomicString& name) override
     {
         const auto& v = functionObject()->interpretedCodeBlock()->identifierInfos();
@@ -1059,6 +1066,9 @@ public:
             if (v[i].m_name == name) {
                 if (UNLIKELY(v[i].m_indexForIndexedStorage == SIZE_MAX)) {
                     return slotlessArgumentsBinding();
+                }
+                if (UNLIKELY(v[i].m_needToAllocateOnStack)) {
+                    break;
                 }
                 return EnvironmentRecord::GetBindingValueResult(heapStorage()[v[i].m_indexForIndexedStorage]);
             }
@@ -1072,6 +1082,9 @@ public:
 
         for (size_t i = 0; i < v.size(); i++) {
             if (v[i].m_name == name) {
+                if (UNLIKELY(v[i].m_needToAllocateOnStack)) {
+                    break;
+                }
                 return EnvironmentRecord::BindingSlot(this, v[i].m_indexForIndexedStorage, false);
             }
         }
@@ -1104,6 +1117,9 @@ public:
                     // see slotlessArgumentsBinding(): this binding is kept in the
                     // record itself, which can hold nothing but the arguments
                     // object, so an assignment to it has nowhere to go.
+                    return;
+                }
+                if (UNLIKELY(v[i].m_needToAllocateOnStack)) {
                     return;
                 }
                 heapStorage()[v[i].m_indexForIndexedStorage] = V;
