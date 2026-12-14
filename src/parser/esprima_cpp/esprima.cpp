@@ -3371,6 +3371,9 @@ public:
 
                 BEGIN_FUNCTION_SCANNING(AtomicString());
 
+                this->currentScopeContext->m_isArrowFunctionExpression = true;
+                this->currentScopeContext->m_nodeType = ASTNodeType::ArrowFunctionExpression;
+
                 bool previousAwait = this->context->await;
 
                 ParseFormalParametersResult list;
@@ -3463,8 +3466,6 @@ public:
                     this->throwUnexpectedToken(list.stricted, list.message);
                 }
 
-                this->currentScopeContext->m_isArrowFunctionExpression = true;
-                this->currentScopeContext->m_nodeType = ASTNodeType::ArrowFunctionExpression;
                 this->currentScopeContext->m_isGenerator = false;
 
                 END_FUNCTION_SCANNING();
