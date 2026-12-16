@@ -481,11 +481,11 @@ public:
 #endif
 
 
-    static Value loadByName(ExecutionState& state, LexicalEnvironment* env, const AtomicString& name, size_t programCounter, bool throwException = true, Value* receiver = nullptr);
-    static EnvironmentRecord* getBindedEnvironmentRecordByName(ExecutionState& state, LexicalEnvironment* env, const AtomicString& name, Value& bindedValue);
-    static void storeByName(ExecutionState& state, LexicalEnvironment* env, const AtomicString& name, const Value& value, size_t programCounter);
+    static Value loadByName(ExecutionState& state, LexicalEnvironment* env, const AtomicString& name, ByteCodeBlock* byteCodeBlock, size_t programCounter, bool throwException = true, Value* receiver = nullptr);
+    static EnvironmentRecord* getBindedEnvironmentRecordByName(ExecutionState& state, LexicalEnvironment* env, const AtomicString& name, ByteCodeBlock* byteCodeBlock, size_t programCounter, Value& bindedValue);
+    static void storeByName(ExecutionState& state, LexicalEnvironment* env, const AtomicString& name, const Value& value, ByteCodeBlock* byteCodeBlock, size_t programCounter);
     static void initializeByName(ExecutionState& state, LexicalEnvironment* env, const AtomicString& name, bool isLexicallyDeclaredName, const Value& value, size_t programCounter);
-    static void resolveNameAddress(ExecutionState& state, ResolveNameAddress* code, Value* registerFile);
+    static void resolveNameAddress(ExecutionState& state, ResolveNameAddress* code, Value* registerFile, ByteCodeBlock* byteCodeBlock);
     static void storeByNameWithAddress(ExecutionState& state, StoreByNameWithAddress* code, Value* registerFile);
 
     static Value plusSlowCase(ExecutionState& state, const Value& a, const Value& b, size_t programCounter);
@@ -600,7 +600,7 @@ public:
     static void setObjectOpcodeSlowCase(ExecutionState& state, SetObjectOperation* code, Value* registerFile);
 
     static String* typeofValue(ExecutionState& state, const Value& val);
-    static void unaryTypeof(ExecutionState& state, UnaryTypeof* code, Value* registerFile);
+    static void unaryTypeof(ExecutionState& state, UnaryTypeof* code, Value* registerFile, ByteCodeBlock* byteCodeBlock);
 
     static void iteratorBindValueSlowCase(ExecutionState& state, IteratorBindValue* code, Value* registerFile);
     static size_t iteratorOperation(ExecutionState& state, size_t programCounter, Value* registerFile, uint8_t* codeBuffer);
@@ -2299,7 +2299,7 @@ ATTRIBUTE_NO_JUMP_TABLES Value Interpreter::interpret(ExecutionState* state, Byt
             :
         {
             UnaryTypeof* code = (UnaryTypeof*)programCounter;
-            InterpreterSlowPath::unaryTypeof(*state, code, registerFile);
+            InterpreterSlowPath::unaryTypeof(*state, code, registerFile, byteCodeBlock);
             ADVANCE_AND_DISPATCH(UnaryTypeof);
         }
 
@@ -2345,7 +2345,7 @@ ATTRIBUTE_NO_JUMP_TABLES Value Interpreter::interpret(ExecutionState* state, Byt
         {
             LoadByName* code = (LoadByName*)programCounter;
             Value* receiver = code->m_receiverIndex == REGISTER_LIMIT ? nullptr : &registerFile[code->m_receiverIndex];
-            registerFile[code->m_registerIndex] = InterpreterSlowPath::loadByName(*state, state->lexicalEnvironment(), code->m_name, programCounter, true, receiver);
+            registerFile[code->m_registerIndex] = InterpreterSlowPath::loadByName(*state, state->lexicalEnvironment(), code->m_name, byteCodeBlock, programCounter, true, receiver);
             ADVANCE_AND_DISPATCH(LoadByName);
         }
 
@@ -2353,7 +2353,7 @@ ATTRIBUTE_NO_JUMP_TABLES Value Interpreter::interpret(ExecutionState* state, Byt
             :
         {
             StoreByName* code = (StoreByName*)programCounter;
-            InterpreterSlowPath::storeByName(*state, state->lexicalEnvironment(), code->m_name, registerFile[code->m_registerIndex], programCounter);
+            InterpreterSlowPath::storeByName(*state, state->lexicalEnvironment(), code->m_name, registerFile[code->m_registerIndex], byteCodeBlock, programCounter);
             ADVANCE_AND_DISPATCH(StoreByName);
         }
 
@@ -2853,7 +2853,7 @@ ATTRIBUTE_NO_JUMP_TABLES Value Interpreter::interpret(ExecutionState* state, Byt
             :
         {
             ResolveNameAddress* code = (ResolveNameAddress*)programCounter;
-            InterpreterSlowPath::resolveNameAddress(*state, code, registerFile);
+            InterpreterSlowPath::resolveNameAddress(*state, code, registerFile, byteCodeBlock);
             ADVANCE_AND_DISPATCH(ResolveNameAddress);
         }
 
@@ -3268,11 +3268,50 @@ ATTRIBUTE_NO_JUMP_TABLES Value Interpreter::interpret(ExecutionState* state, Byt
 #undef ADVANCE_AND_DISPATCH
 }
 
-NEVER_INLINE EnvironmentRecord* InterpreterSlowPath::getBindedEnvironmentRecordByName(ExecutionState& state, LexicalEnvironment* env, const AtomicString& name, Value& bindedValue)
+// Whether code is in the parameters of a function, or in a function or eval located there
+static ALWAYS_INLINE bool isInParameterScope(ByteCodeBlock* byteCodeBlock, size_t programCounter)
 {
+    return byteCodeBlock->m_isInParameterScope || programCounter - reinterpret_cast<size_t>(byteCodeBlock->m_code.data()) < byteCodeBlock->m_parameterCodeEnd;
+}
+
+// Code in the parameters of a function, closures and eval included, does not see the variables of its body
+static bool isHiddenFromParameterScope(ExecutionState& state, EnvironmentRecord* record, const AtomicString& name, ByteCodeBlock* byteCodeBlock, size_t programCounter)
+{
+    if (!record->isDeclarativeEnvironmentRecord() || !record->asDeclarativeEnvironmentRecord()->isFunctionEnvironmentRecord()) {
+        return false;
+    }
+    FunctionEnvironmentRecord* functionRecord = record->asDeclarativeEnvironmentRecord()->asFunctionEnvironmentRecord();
+    InterpretedCodeBlock* function = interpreterCodeBlock(functionRecord->functionObject());
+    if (LIKELY(!function->functionBodyBlockIndex())) {
+        return false;
+    }
+
+    InterpretedCodeBlock* origin = byteCodeBlock->m_codeBlock;
+    bool inParameters;
+    if (origin == function) {
+        inParameters = programCounter - reinterpret_cast<size_t>(byteCodeBlock->m_code.data()) < byteCodeBlock->m_parameterCodeEnd;
+    } else {
+        while (origin && origin->parent() != function) {
+            origin = origin->parent();
+        }
+        if (!origin) {
+            return false;
+        }
+        inParameters = origin->isEvalCode() ? origin->isEvalCodeInParameterScope() : origin->lexicalBlockIndexFunctionLocatedIn() < function->functionBodyBlockIndex();
+    }
+
+    if (!inParameters || function->isParameterName(name) || name == function->functionName() || name == state.context()->staticStrings().arguments) {
+        return false;
+    }
+    return function->findVarName(name) != SIZE_MAX && !functionRecord->isDeclaredByEvalInParameterScope(state, name);
+}
+
+NEVER_INLINE EnvironmentRecord* InterpreterSlowPath::getBindedEnvironmentRecordByName(ExecutionState& state, LexicalEnvironment* env, const AtomicString& name, ByteCodeBlock* byteCodeBlock, size_t programCounter, Value& bindedValue)
+{
+    bool inParameterScope = isInParameterScope(byteCodeBlock, programCounter);
     while (env) {
         EnvironmentRecord::GetBindingValueResult result = env->record()->getBindingValue(state, name);
-        if (result.m_hasBindingValue) {
+        if (result.m_hasBindingValue && (LIKELY(!inParameterScope) || !isHiddenFromParameterScope(state, env->record(), name, byteCodeBlock, programCounter))) {
             bindedValue = result.m_value;
             return env->record();
         }
@@ -3283,15 +3322,16 @@ NEVER_INLINE EnvironmentRecord* InterpreterSlowPath::getBindedEnvironmentRecordB
     return NULL;
 }
 
-NEVER_INLINE Value InterpreterSlowPath::loadByName(ExecutionState& state, LexicalEnvironment* env, const AtomicString& name, size_t programCounter, bool throwException, Value* receiver)
+NEVER_INLINE Value InterpreterSlowPath::loadByName(ExecutionState& state, LexicalEnvironment* env, const AtomicString& name, ByteCodeBlock* byteCodeBlock, size_t programCounter, bool throwException, Value* receiver)
 {
     publishProgramCounter(state, programCounter);
     if (receiver) {
         *receiver = Value();
     }
+    bool inParameterScope = isInParameterScope(byteCodeBlock, programCounter);
     while (env) {
         EnvironmentRecord::GetBindingValueResult result = env->record()->getBindingValue(state, name);
-        if (result.m_hasBindingValue) {
+        if (result.m_hasBindingValue && (LIKELY(!inParameterScope) || !isHiddenFromParameterScope(state, env->record(), name, byteCodeBlock, programCounter))) {
             // EvaluateCall uses WithBaseObject from the same Reference as
             // the callee. Resolve both before argument evaluation, without
             // reading a with object's getter or @@unscopables a second time.
@@ -3315,12 +3355,13 @@ NEVER_INLINE Value InterpreterSlowPath::loadByName(ExecutionState& state, Lexica
     return Value();
 }
 
-NEVER_INLINE void InterpreterSlowPath::storeByName(ExecutionState& state, LexicalEnvironment* env, const AtomicString& name, const Value& value, size_t programCounter)
+NEVER_INLINE void InterpreterSlowPath::storeByName(ExecutionState& state, LexicalEnvironment* env, const AtomicString& name, const Value& value, ByteCodeBlock* byteCodeBlock, size_t programCounter)
 {
     publishProgramCounter(state, programCounter);
+    bool inParameterScope = isInParameterScope(byteCodeBlock, programCounter);
     while (env) {
         auto result = env->record()->hasBinding(state, name);
-        if (result.m_index != SIZE_MAX) {
+        if (result.m_index != SIZE_MAX && (LIKELY(!inParameterScope) || !isHiddenFromParameterScope(state, env->record(), name, byteCodeBlock, programCounter))) {
             env->record()->setMutableBindingByBindingSlot(state, result, name, value);
             return;
         }
@@ -3353,14 +3394,15 @@ NEVER_INLINE void InterpreterSlowPath::initializeByName(ExecutionState& state, L
     }
 }
 
-NEVER_INLINE void InterpreterSlowPath::resolveNameAddress(ExecutionState& state, ResolveNameAddress* code, Value* registerFile)
+NEVER_INLINE void InterpreterSlowPath::resolveNameAddress(ExecutionState& state, ResolveNameAddress* code, Value* registerFile, ByteCodeBlock* byteCodeBlock)
 {
     publishProgramCounter(state, code);
     LexicalEnvironment* env = state.lexicalEnvironment();
     int64_t count = 0;
+    bool inParameterScope = isInParameterScope(byteCodeBlock, reinterpret_cast<size_t>(code));
     while (env) {
         auto result = env->record()->hasBinding(state, code->m_name);
-        if (result.m_index != SIZE_MAX) {
+        if (result.m_index != SIZE_MAX && (LIKELY(!inParameterScope) || !isHiddenFromParameterScope(state, env->record(), code->m_name, byteCodeBlock, reinterpret_cast<size_t>(code)))) {
             // NOTE checking unscopables on hasBinding is impossible.
             // because storeByNameWithAddress needs to call hasBinding also.
             // If envRec.[[IsWithEnvironment]] is false, return true. skipped
@@ -3864,12 +3906,20 @@ NEVER_INLINE void InterpreterSlowPath::deleteOperation(ExecutionState& state, Le
         AtomicString arguments = state.context()->staticStrings().arguments;
         if (UNLIKELY(code->m_id == arguments && !env->record()->isGlobalEnvironmentRecord())) {
             if (UNLIKELY(env->record()->isObjectEnvironmentRecord() && env->record()->hasBinding(state, arguments).m_index != SIZE_MAX)) {
-                result = env->deleteBinding(state, code->m_id);
+                result = env->record()->deleteBinding(state, code->m_id);
             } else {
                 result = false;
             }
         } else {
-            result = env->deleteBinding(state, code->m_id);
+            result = true;
+            bool inParameterScope = isInParameterScope(byteCodeBlock, reinterpret_cast<size_t>(code));
+            while (env) {
+                if (env->record()->hasBinding(state, code->m_id).m_index != SIZE_MAX && (LIKELY(!inParameterScope) || !isHiddenFromParameterScope(state, env->record(), code->m_id, byteCodeBlock, reinterpret_cast<size_t>(code)))) {
+                    result = env->record()->deleteBinding(state, code->m_id);
+                    break;
+                }
+                env = env->outerEnvironment();
+            }
         }
         registerFile[code->m_dstIndex] = Value(result);
     } else if (code->m_hasSuperExpression) {
@@ -5990,7 +6040,7 @@ NEVER_INLINE void InterpreterSlowPath::callFunctionComplexCase(ExecutionState& s
     case CallComplexCase::InWithScope: {
         const AtomicString& calleeName = code->m_calleeName;
         Value callee;
-        EnvironmentRecord* record = getBindedEnvironmentRecordByName(state, state.lexicalEnvironment(), calleeName, callee);
+        EnvironmentRecord* record = getBindedEnvironmentRecordByName(state, state.lexicalEnvironment(), calleeName, byteCodeBlock, reinterpret_cast<size_t>(code), callee);
         // WithBaseObject supplies a receiver only for a with binding.
         Value receiver;
         if (record->isObjectEnvironmentRecord()) {
@@ -7047,12 +7097,12 @@ FinalizeDisposableAwaitResumeStage3:
     return programCounter + sizeof(FinalizeDisposable) + code->m_tailDataLength;
 }
 
-NEVER_INLINE void InterpreterSlowPath::unaryTypeof(ExecutionState& state, UnaryTypeof* code, Value* registerFile)
+NEVER_INLINE void InterpreterSlowPath::unaryTypeof(ExecutionState& state, UnaryTypeof* code, Value* registerFile, ByteCodeBlock* byteCodeBlock)
 {
     publishProgramCounter(state, code);
     Value val;
     if (code->m_id.string()->length()) {
-        val = loadByName(state, state.lexicalEnvironment(), code->m_id, reinterpret_cast<size_t>(code), false);
+        val = loadByName(state, state.lexicalEnvironment(), code->m_id, byteCodeBlock, reinterpret_cast<size_t>(code), false);
     } else {
         val = registerFile[code->m_srcIndex];
     }
