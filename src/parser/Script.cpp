@@ -519,6 +519,8 @@ Value Script::execute(ExecutionState& state, bool isExecuteOnEvalFunction, bool 
 Value Script::executeLocal(ExecutionState& state, Value thisValue, InterpretedCodeBlock* parentCodeBlock, bool isStrictModeOutside, bool isEvalCodeOnFunction, bool isInParameterScope)
 {
     ByteCodeBlock* byteCodeBlock = m_topCodeBlock->byteCodeBlock();
+    m_topCodeBlock->setIsEvalCodeInParameterScope(isInParameterScope);
+    byteCodeBlock->m_isInParameterScope = m_topCodeBlock->isInParameterScope();
 
     EnvironmentRecord* record;
     bool inStrict = false;
