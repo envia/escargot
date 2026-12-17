@@ -206,3 +206,4 @@ issue-nested-eval-throw-finally-allocation.js
 issue-proxy-descriptor-mutation.js
 issue-proxy-ownkeys-reentry.js
 issue-typedarray-sparse-array-limit.js
+toString-throw-finally.js
