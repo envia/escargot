@@ -741,10 +741,16 @@ def run_v8_dump_run(engine, arch, extra_arg):
 def run_new_es(engine, arch, extra_arg):
     NEW_ES_DIR = join(PROJECT_SOURCE_DIR, 'test', 'vendortest', 'Escargot', 'new-es')
     NEW_ES_ASSERT_JS = join(NEW_ES_DIR, 'assert.js')
+    NEW_ES_LIST = join(PROJECT_SOURCE_DIR, 'tools', 'test', 'new-es', 'new-es-test-cases.txt')
 
     print('Running new-es test:')
-    files = glob(join(NEW_ES_DIR, '*.js'))
-    files.remove(NEW_ES_ASSERT_JS)
+    names = [line.strip() for line in readfile(NEW_ES_LIST)]
+    names = [name for name in names if name and not name.startswith('#')]
+    files = [join(NEW_ES_DIR, name) for name in names]
+    found = glob(join(NEW_ES_DIR, '*.js'))
+    found.remove(NEW_ES_ASSERT_JS)
+    for name in sorted(set(basename(file) for file in found) - set(names)):
+        print('%sNOT LISTED: %s%s' % (COLOR_YELLOW, name, COLOR_RESET))
     fail_total = 0
     fail_files = []
     for file in files:
