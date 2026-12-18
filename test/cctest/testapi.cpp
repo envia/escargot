@@ -5902,6 +5902,41 @@ TEST(GCLeak, FinalizationRegistryCollectsPrivateSelfCycles)
               "32");
 }
 
+// A cleanup job runs after the collection that queued it. Until then the
+// registration is still in the registry, so unregister() removes it.
+TEST(GCLeak, FinalizationRegistryUnregisterAfterCollection)
+{
+    PersistentRefHolder<VMInstanceRef> instance = VMInstanceRef::create();
+    PersistentRefHolder<ContextRef> context = createEscargotContext(instance.get());
+    EXPECT_EQ(evalScript(context.get(), StringRef::createFromASCII(R"(
+        var unregistered = 0;
+        var others = 0;
+        var token = {};
+        var registry = new FinalizationRegistry((held) => { held ? unregistered++ : others++; });
+        function makeTargets() {
+            for (let i = 0; i < 32; i++) {
+                let target = {};
+                registry.register(target, true, token);
+                registry.register(target, false);
+            }
+        }
+        makeTargets();
+        'ready';
+    )"),
+                         StringRef::createFromASCII("finalizer-unregister.js"), false),
+              "ready");
+
+    clearWeakTestStack();
+    collectEverythingUnreachable();
+    // evalScript drains the cleanup jobs only after unregister() returns
+    EXPECT_EQ(evalScript(context.get(), StringRef::createFromASCII("registry.unregister(token);"),
+                         StringRef::createFromASCII("finalizer-unregister-call.js"), false),
+              "true");
+    EXPECT_EQ(evalScript(context.get(), StringRef::createFromASCII("unregistered + ',' + (others > 0);"),
+                         StringRef::createFromASCII("finalizer-unregister-count.js"), false),
+              "0,true");
+}
+
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif

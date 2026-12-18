@@ -43,6 +43,7 @@ FinalizationRegistryObject::FinalizationRegistryObject(ExecutionState& state, Ob
     , m_cleanupCallback(cleanupCallback)
     , m_realm(realm)
     , m_deletedCellCount(0)
+    , m_waitingCellCount(0)
 {
     ASSERT(!!cleanupCallback && cleanupCallback->isCallable());
 
@@ -50,12 +51,12 @@ FinalizationRegistryObject::FinalizationRegistryObject(ExecutionState& state, Ob
         FinalizationRegistryObject* s = self->asFinalizationRegistryObject();
         for (size_t i = 0; i < s->m_cells.size(); i++) {
             auto cell = s->m_cells[i];
+            // a finalizer must not allocate, so don't shrink the lists
             if (cell->weakRefTarget) {
-                // a finalizer must not allocate, so don't shrink the lists
                 cell->weakRefTarget->removeFinalizer(finalizer, cell, false);
-                if (cell->unregisterToken.hasValue() && cell->unregisterToken.value() != cell->weakRefTarget) {
-                    cell->unregisterToken->removeFinalizer(finalizerUnregisterToken, cell, false);
-                }
+            }
+            if (cell->unregisterToken.hasValue() && cell->unregisterToken.value() != cell->weakRefTarget) {
+                cell->unregisterToken->removeFinalizer(finalizerUnregisterToken, cell, false);
             }
             // Set source to nullptr to indicate that FinalizationRegistryObject is being collected.
             // This prevents the weakRefTarget's finalizer from accessing an invalid source pointer.
@@ -106,7 +107,7 @@ void FinalizationRegistryObject::setCell(PointerValue* weakRefTarget, const Valu
 
     if (m_deletedCellCount) {
         for (size_t i = 0; i < m_cells.size(); i++) {
-            if (!m_cells[i]->weakRefTarget) {
+            if (!m_cells[i]->source) {
                 newCell = m_cells[i];
                 m_deletedCellCount--;
                 break;
@@ -136,14 +137,21 @@ bool FinalizationRegistryObject::deleteCell(PointerValue* unregisterToken)
     ASSERT(unregisterToken->isObject() || unregisterToken->isSymbol());
     bool removed = false;
     for (size_t i = 0; i < m_cells.size(); i++) {
-        if (m_cells[i]->weakRefTarget && m_cells[i]->unregisterToken.hasValue() && m_cells[i]->unregisterToken.value() == unregisterToken) {
-            ASSERT(!!m_cells[i]->weakRefTarget);
-            m_cells[i]->weakRefTarget->removeFinalizer(finalizer, m_cells[i], true);
-            if (unregisterToken != m_cells[i]->weakRefTarget) {
+        if (m_cells[i]->unregisterToken.hasValue() && m_cells[i]->unregisterToken.value() == unregisterToken) {
+            if (m_cells[i]->weakRefTarget) {
+                m_cells[i]->weakRefTarget->removeFinalizer(finalizer, m_cells[i], true);
+                if (unregisterToken != m_cells[i]->weakRefTarget) {
+                    unregisterToken->removeFinalizer(finalizerUnregisterToken, m_cells[i], true);
+                }
+                m_cells[i]->reset();
+                m_deletedCellCount++;
+            } else {
+                // The target was collected and the cell waits for its cleanup job, which
+                // deletes it; an empty held value tells the job not to call the callback.
                 unregisterToken->removeFinalizer(finalizerUnregisterToken, m_cells[i], true);
+                m_cells[i]->unregisterToken.reset();
+                m_cells[i]->heldValue = EncodedValue(EncodedValue::EmptyValue);
             }
-            m_cells[i]->reset();
-            m_deletedCellCount++;
 
             removed = true;
         }
@@ -163,14 +171,13 @@ bool FinalizationRegistryObject::deleteCellOnly(FinalizationRegistryObjectItem* 
     ASSERT(!!item);
     for (size_t i = 0; i < m_cells.size(); i++) {
         if (m_cells[i] == item) {
-            ASSERT(!!m_cells[i]->weakRefTarget);
             if (m_cells[i]->unregisterToken.hasValue() && m_cells[i]->unregisterToken.value() != m_cells[i]->weakRefTarget) {
                 m_cells[i]->unregisterToken->removeFinalizer(finalizerUnregisterToken, m_cells[i], false);
             }
             m_cells[i]->reset();
             m_deletedCellCount++;
-            // This runs in a GC finalizer, which must not allocate; the cleanup
-            // job shrinks the cells later.
+            // This can run in a GC finalizer, which must not allocate; the cleanup
+            // job shrinks the cells.
             return true;
         }
     }
@@ -220,12 +227,8 @@ void FinalizationRegistryObject::finalizer(PointerValue* self, void* data)
         }
     }
 
-    // A cleanup callback can change registrations and reuse the detached cell.
     FinalizationRegistryObject* registry = item->source;
     Context* realm = registry->m_realm;
-    EncodedValue heldValue = item->heldValue;
-    bool deleteResult = registry->deleteCellOnly(item);
-    ASSERT(deleteResult);
 
     if (!wasCallbackDeleted && Globals::isInitialized()) {
         // The spec runs cleanup callbacks from a host-enqueued job
@@ -233,7 +236,18 @@ void FinalizationRegistryObject::finalizer(PointerValue* self, void* data)
         // collection time. A finalizer can run at any allocation point, including
         // inside engine work that is not reentrant, so calling script from here
         // would reenter it. The job keeps the callback and held value alive.
-        realm->vmInstance()->enqueueFinalizationRegistryCleanupJob(new FinalizationRegistryCleanupJob(realm, registry, callback, heldValue));
+        // The cell stays in the registry until the job runs, so that
+        // unregister() can still remove it.
+        if (item->unregisterToken.hasValue() && item->unregisterToken.value() == item->weakRefTarget) {
+            item->unregisterToken.reset();
+        }
+        item->weakRefTarget = nullptr;
+        registry->m_waitingCellCount++;
+        realm->vmInstance()->enqueueFinalizationRegistryCleanupJob(new FinalizationRegistryCleanupJob(realm, registry, callback, item));
+    } else {
+        bool deleteResult = registry->deleteCellOnly(item);
+        ASSERT(deleteResult);
+        UNUSED_VARIABLE(deleteResult);
     }
 }
 
@@ -243,7 +257,7 @@ void FinalizationRegistryObject::finalizerUnregisterToken(PointerValue* self, vo
     FinalizationRegistryObjectItem* item = (FinalizationRegistryObjectItem*)data;
 
     // item should be valid and have a valid unregisterToken
-    ASSERT(!!item->weakRefTarget);
+    ASSERT(!!item->source);
     ASSERT(item->unregisterToken.hasValue() && item->unregisterToken.value() == self);
     item->unregisterToken.reset();
 }
@@ -262,13 +276,13 @@ void FinalizationRegistryObject::tryToShrinkCells()
         // remaining slots rather than leaving them uninitialized.
         size_t j = 0;
         for (size_t i = 0; i < oldSize; i++) {
-            if (m_cells[i]->weakRefTarget) {
+            if (m_cells[i]->source) {
                 newCells[j++] = m_cells[i];
             }
         }
         size_t deletedCellCount = newSize - j;
         for (size_t i = 0; j < newSize; i++) {
-            if (!m_cells[i]->weakRefTarget) {
+            if (!m_cells[i]->source) {
                 newCells[j++] = m_cells[i];
             }
         }

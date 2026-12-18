@@ -33,9 +33,9 @@ public:
 #if !defined(NDEBUG)
         friend int getValidValueInFinalizationRegistryObjectItem(void* ptr, GC_mark_pair* arr);
 #endif
-        PointerValue* weakRefTarget; // weak reference (should have a valid address)
-        EncodedValue heldValue;
-        FinalizationRegistryObject* source;
+        PointerValue* weakRefTarget; // weak reference (null once the target is collected)
+        EncodedValue heldValue; // empty if unregister() is called after the target is collected
+        FinalizationRegistryObject* source; // null in a deleted cell
         Optional<PointerValue*> unregisterToken; // weak reference (could be null)
 
         void reset()
@@ -78,6 +78,7 @@ private:
     CompressibleHeapPointer<Context> m_realm;
     CompressibleHeapVectorOwner<FinalizationRegistryObjectCells, FinalizationRegistryObjectItem*> m_cells;
     size_t m_deletedCellCount;
+    size_t m_waitingCellCount; // cells whose target is collected and whose cleanup job has not run yet
 };
 } // namespace Escargot
 

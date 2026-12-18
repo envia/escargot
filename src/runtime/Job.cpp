@@ -155,9 +155,24 @@ SandBox::SandBoxResult FinalizationRegistryCleanupJob::run()
         result.result = Value();
         return result;
     }
-    // The finalizer that queued this job could not shrink the cells (a finalizer
-    // must not allocate); this runs outside the collector, so do it here.
-    m_registry->tryToShrinkCells();
+    // unregister() empties the held value of the cell if it is called after the
+    // target is collected; then there is no callback to call.
+    bool wasUnregistered = m_cell->heldValue.isEmpty();
+    bool deleteResult = m_registry->deleteCellOnly(m_cell);
+    ASSERT(deleteResult);
+    UNUSED_VARIABLE(deleteResult);
+    // deleteCellOnly() does not shrink the cells, because a finalizer can call it
+    // and a finalizer must not allocate. This runs outside the collector, so shrink
+    // them here, once no other cell waits for its job.
+    ASSERT(m_registry->m_waitingCellCount);
+    if (--m_registry->m_waitingCellCount == 0) {
+        m_registry->tryToShrinkCells();
+    }
+    if (wasUnregistered) {
+        SandBox::SandBoxResult result;
+        result.result = Value();
+        return result;
+    }
 
     SandBox sandbox(relatedContext());
     return sandbox.run([](ExecutionState& state, void* data) -> Value {

@@ -22,11 +22,11 @@
 
 #include "SandBox.h"
 #include "runtime/PromiseObject.h"
+#include "runtime/FinalizationRegistryObject.h"
 
 namespace Escargot {
 
 class ExecutionState;
-class FinalizationRegistryObject;
 
 class Job : public gc {
 public:
@@ -106,11 +106,12 @@ class FinalizationRegistryCleanupJob : public Job {
     friend class JobQueue;
 
 public:
-    FinalizationRegistryCleanupJob(Context* relatedContext, FinalizationRegistryObject* registry, Object* callback, const EncodedValue& heldValue)
+    FinalizationRegistryCleanupJob(Context* relatedContext, FinalizationRegistryObject* registry, Object* callback, FinalizationRegistryObject::FinalizationRegistryObjectItem* cell)
         : Job(relatedContext)
         , m_registry(registry)
         , m_callback(callback)
-        , m_heldValue(heldValue)
+        , m_cell(cell)
+        , m_heldValue(cell->heldValue)
         , m_nextJobFromFinalizer(nullptr)
     {
     }
@@ -122,6 +123,8 @@ private:
     // the callback in effect when the target was collected; cleanupSome() can
     // substitute its own for the duration of its collection
     Object* m_callback;
+    // the cell of the collected target; it stays in the registry until this job runs
+    FinalizationRegistryObject::FinalizationRegistryObjectItem* m_cell;
     EncodedValue m_heldValue;
     FinalizationRegistryCleanupJob* m_nextJobFromFinalizer;
 };
