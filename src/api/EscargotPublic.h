@@ -2479,9 +2479,9 @@ public:
     // so it can run at any allocation point, outside any host task too: it must not
     // run script or reenter host state that is not reentrant. Arrange for
     // VMInstanceRef::executePendingJob to run from a later task instead.
+    // By default the job waits for the next VMInstanceRef::executePendingJob call.
     virtual void markFinalizationRegistryCleanupJobEnqueued(ContextRef* relatedContext)
     {
-        markJSJobEnqueued(relatedContext);
     }
 
     // Module
