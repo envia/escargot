@@ -437,6 +437,7 @@ namespace Escargot {
     F(WASMCapitalWebAssemblyDotModule, "WebAssembly.Module")     \
     F(WASMCapitalWebAssemblyDotTable, "WebAssembly.Table")       \
     F(WASMCapitalWebAssemblyDotTag, "WebAssembly.Tag")           \
+    F(WASMAddress, "address")                                    \
     F(WASMAnyfunc, "anyfunc")                                    \
     F(WASMCustomSections, "customSections")                      \
     F(WASMElement, "element")                                    \

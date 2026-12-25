@@ -4783,6 +4783,68 @@ TEST(WebAssembly, MemoryMaximums)
               "true");
 }
 
+TEST(WebAssembly, MemoryAddressTypes)
+{
+    const char source[] = R"JS(
+(function () {
+    function check(value, message) { if (!value) throw new Error(message); }
+    function throws(type, f) {
+        try { f(); } catch (error) { check(error instanceof type, f + " threw " + error); return; }
+        throw new Error("Missing " + type.name + " of " + f);
+    }
+    var create = descriptor => new WebAssembly.Memory(descriptor);
+    var pages = memory => memory.buffer.byteLength / 65536;
+
+    var memory = create({address: "i64", initial: 1n, maximum: 3n});
+    check(pages(memory) === 1, "initial size of a 64-bit memory");
+    check(memory.grow(2n) === 1n && memory.grow("0") === 3n && pages(memory) === 3, "growing a 64-bit memory");
+    throws(RangeError, () => memory.grow(1n));
+    throws(RangeError, () => memory.grow(2n ** 64n - 1n));
+    for (let delta of [-1n, 2n ** 64n, 1, undefined]) throws(TypeError, () => memory.grow(delta));
+    check(pages(create({address: "i64", initial: 1n, maximum: 2n ** 48n})) === 1, "largest maximum of a 64-bit memory");
+    check(create({address: "i64", initial: 1n, maximum: 2n, shared: true}).grow(1n) === 1n, "shared 64-bit memory");
+    throws(RangeError, () => create({address: "i64", initial: 0n, maximum: 2n ** 48n + 1n}));
+    throws(RangeError, () => create({address: "i64", initial: 2n, maximum: 1n}));
+    throws(RangeError, () => create({address: "i64", initial: 262145n}));
+    throws(RangeError, () => create({address: "i64", initial: 1n}).grow(262144n));
+    throws(TypeError, () => create({address: "i64"}));
+    throws(TypeError, () => create({address: "i64", initial: 1}));
+    throws(TypeError, () => create({address: "i64", initial: -1n}));
+    throws(TypeError, () => create({address: "i64", initial: 0n, maximum: 2n ** 64n}));
+
+    memory = create({address: "i32", initial: 1});
+    check(memory.grow("1.9") === 1 && pages(memory) === 2, "growing a 32-bit memory");
+    throws(RangeError, () => memory.grow(65535));
+    for (let delta of [-1, 2 ** 32, NaN, undefined, 1n]) throws(TypeError, () => memory.grow(delta));
+    check(pages(create({address: undefined, initial: true, maximum: undefined})) === 1, "undefined members");
+    throws(RangeError, () => create({initial: 65537}));
+    throws(RangeError, () => create({initial: 0, maximum: 65537}));
+    throws(TypeError, () => create({initial: 1n}));
+    for (let address of ["f32", "I64", "", null]) throws(TypeError, () => create({address, initial: 0}));
+
+    var order = [];
+    var member = (name, value) => ({ get() {
+        order.push(name);
+        return { valueOf() { order.push(name + " value"); return value; }, toString() { order.push(name + " string"); return value; } };
+    } });
+    create(Object.defineProperties({}, { shared: member("shared", true), maximum: member("maximum", 2n), initial: member("initial", 1n), address: member("address", "i64") }));
+    check(order.join() === "address,address string,initial,initial value,maximum,maximum value,shared", order.join());
+
+    // (module (import "m" "n" (memory <type> 1)) (export "x" (memory 0)))
+    for (let [flags, matching, other] of [[0, create({initial: 1}), create({address: "i64", initial: 1n})],
+                                          [4, create({address: "i64", initial: 1n}), create({initial: 1})]]) {
+        let module = new WebAssembly.Module(Uint8Array.of(0,97,115,109,1,0,0,0,2,8,1,1,109,1,110,2,flags,1,7,5,1,1,120,2,0));
+        check(new WebAssembly.Instance(module, {m: {n: matching}}).exports.x === matching, "exported memory");
+        throws(WebAssembly.LinkError, () => new WebAssembly.Instance(module, {m: {n: other}}));
+    }
+    return true;
+})()
+)JS";
+    EXPECT_EQ(evalScript(g_context.get(), StringRef::createFromASCII(source),
+                         StringRef::createFromASCII("wasm-memory-address-types.js"), false),
+              "true");
+}
+
 TEST(WebAssembly, GlobalCacheAfterArrayResize)
 {
     const char source[] = R"JS(

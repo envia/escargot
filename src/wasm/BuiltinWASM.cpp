@@ -82,6 +82,32 @@ static std::pair<bool, Value> wasmGetValueFromObjectProperty(ExecutionState& sta
     return std::make_pair(false, Value());
 }
 
+// https://webassembly.github.io/spec/js-api/#addressvaluetou64
+static uint64_t wasmAddressValueToU64(ExecutionState& state, const Value& value, bool is64)
+{
+    if (is64) {
+        BigInt* integer = value.toBigInt(state);
+        uint64_t result = integer->toUint64();
+        if (LIKELY(integer->equals(BigIntData(result)))) {
+            return result;
+        }
+    } else {
+        double number = std::trunc(value.toNumber(state));
+        if (LIKELY(number >= 0 && number <= std::numeric_limits<uint32_t>::max())) {
+            return static_cast<uint64_t>(number);
+        }
+    }
+
+    ErrorObject::throwBuiltinError(state, ErrorCode::TypeError, ErrorObject::Messages::GlobalObject_IllegalFirstArgument);
+    return 0;
+}
+
+// The largest size of a memory in pages: https://webassembly.github.io/spec/js-api/#limits
+static uint64_t wasmMaximumMemorySize(bool is64)
+{
+    return is64 ? 262144 : 65536;
+}
+
 // WebAssembly
 static Value builtinWASMValidate(ExecutionState& state, Value thisValue, size_t argc, Value* argv, Optional<Object*> newTarget)
 {
@@ -289,43 +315,47 @@ static Value builtinWASMMemoryConstructor(ExecutionState& state, Value thisValue
         ErrorObject::throwBuiltinError(state, ErrorCode::TypeError, strings->lazyWASMCapitalWebAssembly().string(), false, strings->lazyWASMCapitalMemory().string(), ErrorObject::Messages::Not_Invoked_With_New);
     }
 
-    bool isShared = false;
     Value desc = argv[0];
 
-    // check and get 'initial' property from the first argument
-    Value initValue = wasmGetValueFromObjectProperty(state, desc, strings->lazyWASMInitial(), strings->valueOf).second;
-    if (UNLIKELY(!initValue.isUInt32())) {
+    // If descriptor["address"] exists, let addrtype be ToValueType(descriptor["address"]); otherwise, let addrtype be i32.
+    wasm_valkind_t addressType = WASM_I32;
+    Value addressValue = wasmGetValueFromObjectProperty(state, desc, strings->lazyWASMAddress(), AtomicString()).second;
+    if (!addressValue.isUndefined()) {
+        addressType = WASMValueConverter::toValueType(state, addressValue.toString(state));
+    }
+    if (UNLIKELY(addressType != WASM_I32 && addressType != WASM_I64)) {
         ErrorObject::throwBuiltinError(state, ErrorCode::TypeError, strings->lazyWASMCapitalWebAssembly().string(), false, strings->lazyWASMCapitalMemory().string(), ErrorObject::Messages::GlobalObject_IllegalFirstArgument);
     }
-    uint32_t initial = initValue.asUInt32();
+    const bool is64 = addressType == WASM_I64;
 
-    // If descriptor["maximum"] is present, let maximum be descriptor["maximum"]; otherwise, let maximum be empty.
-    // but we set "wasm_limits_max_default"(max value of uint32_t) as its default value
-    ASSERT(desc.isObject());
-    uint32_t maximum = wasm_limits_max_default;
-    {
-        auto maxResult = wasmGetValueFromObjectProperty(state, desc, strings->lazyWASMMaximum(), strings->valueOf);
-        auto sharedResult = wasmGetValueFromObjectProperty(state, desc, strings->lazyWASMShared(), AtomicString());
-        isShared = sharedResult.first ? sharedResult.second.toBoolean() : false;
+    // Let initial be ? AddressValueToU64(descriptor["initial"], addrtype).
+    uint64_t initial = wasmAddressValueToU64(state, wasmGetValueFromObjectProperty(state, desc, strings->lazyWASMInitial(), AtomicString()).second, is64);
 
-        if (maxResult.first) {
-            Value maxValue = maxResult.second;
-            if (!maxValue.isUInt32()) {
-                ErrorObject::throwBuiltinError(state, ErrorCode::TypeError, strings->lazyWASMCapitalWebAssembly().string(), false, strings->lazyWASMCapitalMemory().string(), ErrorObject::Messages::GlobalObject_IllegalFirstArgument);
-            }
-            maximum = maxValue.asUInt32();
-        } else if (isShared) {
-            ErrorObject::throwBuiltinError(state, ErrorCode::TypeError, strings->lazyWASMCapitalWebAssembly().string(), false, strings->lazyWASMCapitalMemory().string(), ErrorObject::Messages::GlobalObject_IllegalFirstArgument);
-        }
+    // If descriptor["maximum"] exists, let maximum be ? AddressValueToU64(descriptor["maximum"], addrtype); otherwise, let maximum be empty.
+    Optional<uint64_t> maximum;
+    Value maximumValue = wasmGetValueFromObjectProperty(state, desc, strings->lazyWASMMaximum(), AtomicString()).second;
+    if (!maximumValue.isUndefined()) {
+        maximum = wasmAddressValueToU64(state, maximumValue, is64);
     }
 
-    if (maximum < initial) {
+    const bool isShared = wasmGetValueFromObjectProperty(state, desc, strings->lazyWASMShared(), AtomicString()).second.toBoolean();
+    if (isShared && !maximum) {
+        ErrorObject::throwBuiltinError(state, ErrorCode::TypeError, strings->lazyWASMCapitalWebAssembly().string(), false, strings->lazyWASMCapitalMemory().string(), ErrorObject::Messages::GlobalObject_IllegalFirstArgument);
+    }
+
+    // Let memtype be the memory type addrtype [initial .. maximum] page.
+    // If memtype is not valid, throw a RangeError exception.
+    const uint64_t maximumLimit = is64 ? static_cast<uint64_t>(1) << 48 : wasmMaximumMemorySize(false);
+    if (initial > wasmMaximumMemorySize(is64) || (maximum && (maximum.value() < initial || maximum.value() > maximumLimit))) {
         ErrorObject::throwBuiltinError(state, ErrorCode::RangeError, strings->lazyWASMCapitalWebAssembly().string(), false, strings->lazyWASMCapitalMemory().string(), ErrorObject::Messages::GlobalObject_RangeError);
     }
 
-    // Let memtype be { min initial, max maximum }
-    wasm_limits_t limits = { initial, maximum };
-    own wasm_memorytype_t* memtype = wasm_memorytype_new(&limits);
+    // wasm_limits_max_default stands for no maximum, and no memory gets as large as the value before it.
+    wasm_limits_t limits = { static_cast<uint32_t>(initial), wasm_limits_max_default };
+    if (maximum) {
+        limits.max = static_cast<uint32_t>(std::min<uint64_t>(maximum.value(), wasm_limits_max_default - 1));
+    }
+    own wasm_memorytype_t* memtype = is64 ? wasm_memorytype_new_64(&limits) : wasm_memorytype_new(&limits);
 
     // Let (store, memaddr) be mem_alloc(store, memtype). If allocation fails, throw a RangeError exception.
     own wasm_memory_t* memaddr = nullptr;
@@ -369,22 +399,19 @@ static Value builtinWASMMemoryGrow(ExecutionState& state, Value thisValue, size_
         ErrorObject::throwBuiltinError(state, ErrorCode::TypeError, strings->lazyWASMCapitalWebAssemblyDotMemory().string(), false, strings->grow.string(), ErrorObject::Messages::GlobalObject_CalledOnIncompatibleReceiver);
     }
 
-    Value deltaValue = wasmGetValueFromMaybeObject(state, argv[0], strings->valueOf);
-    if (UNLIKELY(!deltaValue.isUInt32())) {
-        ErrorObject::throwBuiltinError(state, ErrorCode::TypeError, strings->lazyWASMCapitalWebAssemblyDotMemory().string(), false, strings->grow.string(), ErrorObject::Messages::GlobalObject_IllegalFirstArgument);
-    }
-
-    wasm_memory_pages_t delta = deltaValue.asUInt32();
-
     // Let memaddr be this.[[Memory]].
     wasm_memory_t* memaddr = thisValue.asObject()->asWASMMemoryObject()->memory();
+
+    // Let delta64 be ? AddressValueToU64(delta, addrtype).
+    const bool is64 = wasm_memory_is_64(memaddr);
+    uint64_t delta = wasmAddressValueToU64(state, argv[0], is64);
 
     // Let ret be the mem_size(store, memaddr).
     // wasm_memory_pages_t maps to uint32_t
     wasm_memory_pages_t ret = wasm_memory_size(memaddr);
 
     // Let store be mem_grow(store, memaddr, delta).
-    bool success = wasm_memory_grow(memaddr, delta);
+    bool success = delta <= wasmMaximumMemorySize(is64) && ret + delta <= wasmMaximumMemorySize(is64) && wasm_memory_grow(memaddr, delta);
     if (!success) {
         // If store is error, throw a RangeError exception.
         ErrorObject::throwBuiltinError(state, ErrorCode::RangeError, strings->lazyWASMCapitalWebAssemblyDotMemory().string(), false, strings->grow.string(), ErrorObject::Messages::GlobalObject_RangeError);
@@ -399,8 +426,8 @@ static Value builtinWASMMemoryGrow(ExecutionState& state, Value thisValue, size_
     WASMMemoryObject* memoryObj = state.context()->wasmCache()->findMemory(wasm_memory_as_ref(memaddr));
     memoryObj->refreshBuffer(state);
 
-    // Return ret.
-    return Value(ret);
+    // Return U64ToAddressValue(ret, addrtype).
+    return is64 ? Value(new BigInt(static_cast<uint64_t>(ret))) : Value(ret);
 }
 
 static Value builtinWASMMemoryBufferGetter(ExecutionState& state, Value thisValue, size_t argc, Value* argv, Optional<Object*> newTarget)
