@@ -4743,6 +4743,46 @@ TEST(WebAssembly, I31TableValues)
               "true");
 }
 
+TEST(WebAssembly, MemoryMaximums)
+{
+    const char source[] = R"JS(
+(function () {
+    function check(value, message) { if (!value) throw new Error(message); }
+    function section(id, bytes) { return [id, bytes.length].concat(bytes); }
+    function module(...sections) {
+        return new WebAssembly.Module(Uint8Array.from([0,97,115,109,1,0,0,0].concat(...sections)));
+    }
+    // (module (import "m" "n" (memory <limits>)))
+    function links(limits, memory) {
+        var importer = module(section(2, [1,1,109,1,110,2].concat(limits)));
+        try { new WebAssembly.Instance(importer, {m: {n: memory}}); return true; } catch (error) {
+            check(error instanceof WebAssembly.LinkError, error);
+            return false;
+        }
+    }
+    var withoutMaximum = new WebAssembly.Memory({initial: 1});
+    check(links([0,1], withoutMaximum), "import without a maximum");
+    check(!links([1,1,128,128,4], withoutMaximum), "import with 65536 pages at most");
+    var largestMaximum = new WebAssembly.Memory({initial: 1, maximum: 65536});
+    check(links([0,1], largestMaximum), "import of a memory that may get 65536 pages");
+    check(links([1,1,128,128,4], largestMaximum), "import with the same maximum");
+
+    // (memory i64 1 0x1_0000_0000_0000) and a function that fills eight bytes at its parameter.
+    var exports = new WebAssembly.Instance(module(
+        section(1, [1,96,1,126,0]), section(3, [1,0]), section(5, [1,5,1,128,128,128,128,128,128,64]),
+        section(7, [2,1,102,0,0,1,109,2,0]), section(10, [1,11,0,32,0,65,17,66,8,252,11,0,11])
+    )).exports;
+    check(exports.m.buffer.byteLength === 65536, "size of a memory that may get 2^64 bytes");
+    exports.f(65528n);
+    check(new Uint8Array(exports.m.buffer).lastIndexOf(17) === 65535, "last bytes of the memory");
+    try { exports.f(65529n); } catch (error) { return error instanceof WebAssembly.RuntimeError; }
+})()
+)JS";
+    EXPECT_EQ(evalScript(g_context.get(), StringRef::createFromASCII(source),
+                         StringRef::createFromASCII("wasm-memory-maximums.js"), false),
+              "true");
+}
+
 TEST(WebAssembly, GlobalCacheAfterArrayResize)
 {
     const char source[] = R"JS(
