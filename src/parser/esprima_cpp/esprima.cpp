@@ -5209,18 +5209,20 @@ public:
         if (!this->match(RightParenthesis)) {
             size_t paramIndex = 0;
             while (this->startMarker.index < this->scanner->length) {
+                // m_parameterUsed has a bit for each name, and a pattern can have any number of names
+                size_t nameIndex = options.paramSet.size();
                 Node* param = this->parseFormalParameter(builder, options);
 
                 switch (param->type()) {
                 case Identifier: {
 #ifndef ESCARGOT_DEBUGGER
-                    // m_parameterUsed is a 16-bit field; paramIndex >= 16 always
+                    // m_parameterUsed is a 16-bit field; nameIndex >= 16 always
                     // implies parameterUsed() == DISABLE_PARAM_CHECK already (see
-                    // popScopeContext), so gate the shift itself on paramIndex < 16
-                    // instead of computing "1 << paramIndex" unconditionally --
-                    // paramIndex can reach 32+ for functions with many parameters,
+                    // popScopeContext), so gate the shift itself on nameIndex < 16
+                    // instead of computing "1 << nameIndex" unconditionally --
+                    // nameIndex can reach 32+ for functions with many parameters,
                     // which is UB (shift exponent too large for a 32-bit int).
-                    if ((paramIndex < 16 && (this->codeBlock->parameterUsed() & (1 << paramIndex))) || this->codeBlock->parameterUsed() == DISABLE_PARAM_CHECK) {
+                    if ((nameIndex < 16 && (this->codeBlock->parameterUsed() & (1 << nameIndex))) || this->codeBlock->parameterUsed() == DISABLE_PARAM_CHECK) {
 #endif
                         Node* init = this->finalize(node, builder.createInitializeParameterExpressionNode(param, paramIndex));
                         Node* statement = this->finalize(node, builder.createExpressionStatementNode(init));
@@ -5241,7 +5243,7 @@ public:
                 case RestElement: {
 #ifndef ESCARGOT_DEBUGGER
                     // See the comment on the identical guard above.
-                    if ((paramIndex < 16 && (this->codeBlock->parameterUsed() & (1 << paramIndex))) || this->codeBlock->parameterUsed() == DISABLE_PARAM_CHECK || param->asRestElement()->argument()->type() != Identifier) {
+                    if ((nameIndex < 16 && (this->codeBlock->parameterUsed() & (1 << nameIndex))) || this->codeBlock->parameterUsed() == DISABLE_PARAM_CHECK || param->asRestElement()->argument()->type() != Identifier) {
 #endif
                         Node* statement = this->finalize(node, builder.createExpressionStatementNode(param));
                         container->appendChild(statement);
@@ -5398,6 +5400,8 @@ public:
             for (const auto& name : this->currentScopeContext->m_varNames) {
                 if (name.isParameterName() && name.isVarDeclaration()) {
                     this->currentScopeContext->insertNameAtBlock(name.name(), this->currentScopeContext->m_functionBodyBlockIndex, false, false);
+                    // The new binding starts with the value of the parameter, so the parameter is used.
+                    this->insertUsingName(name.name());
                 }
             }
             closeBlock(blockContext);
