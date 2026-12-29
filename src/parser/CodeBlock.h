@@ -1103,6 +1103,9 @@ public:
     // whether code in the parameter scope sees the variable of this name; it does not see the variables of the body
     bool isVarNameVisibleFromParameterScope(const AtomicString& name);
 
+    // whether the body has a variable of this name that the parameters do not see, because the name is the function to them
+    bool isBodyVarWithFunctionName(const AtomicString& name);
+
     void markHeapAllocatedEnvironmentFromHere(LexicalBlockIndex blockIndex = 0, InterpretedCodeBlock* to = nullptr);
 
     void setConstructedObjectPropertyCount(size_t s)

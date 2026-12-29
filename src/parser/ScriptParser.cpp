@@ -161,6 +161,19 @@ InterpretedCodeBlock* ScriptParser::generateCodeBlockTreeFromASTWalker(Context* 
         }
     }
 
+    // The parameters see the function by its name, so a body variable of that name needs its own binding.
+    // The name `arguments` stands for the arguments object in both scopes.
+    if (scopeCtx->m_functionBodyBlockIndex && scopeCtx->m_functionName != ctx->staticStrings().arguments) {
+        auto nameIndex = scopeCtx->findVarName(scopeCtx->m_functionName);
+        if (nameIndex != SIZE_MAX) {
+            auto& name = scopeCtx->m_varNames[nameIndex];
+            if (name.lexicalBlockIndex() == 0 && name.isVarDeclaration() && !name.isParameterName()) {
+                scopeCtx->insertNameAtBlock(name.name(), scopeCtx->m_functionBodyBlockIndex, false, false);
+                name.setIsExplicitlyDeclaredOrParameterName(false);
+            }
+        }
+    }
+
     InterpretedCodeBlock* codeBlock;
     if (!parentCodeBlock) {
         // globalBlock

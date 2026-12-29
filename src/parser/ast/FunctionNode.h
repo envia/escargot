@@ -133,6 +133,10 @@ public:
                 parameter.m_loc = m_loc;
                 parameter.generateExpressionByteCode(codeBlock, context, reg);
                 copies.emplace_back(id.m_name, reg);
+            } else if (codeBlock->m_codeBlock->isBodyVarWithFunctionName(id.m_name)) {
+                auto reg = context->getRegister();
+                codeBlock->pushCode(LoadLiteral(ByteCodeLOC(m_loc.index), reg, Value()), context, m_loc.index);
+                copies.emplace_back(id.m_name, reg);
             }
         }
         if (copies.empty()) {

@@ -883,7 +883,9 @@ InterpretedCodeBlock::IndexedIdentifierInfo InterpretedCodeBlock::indexedIdentif
 
             ASSERT(bi);
 
-            for (size_t i = 0; !skipLexicalBindings && i < bi->identifiers().size(); i++) {
+            // the body block has variables too, when the parameters see another binding of the name
+            bool skipBlock = skipLexicalBindings && bi->blockIndex() != blk->functionBodyBlockIndex();
+            for (size_t i = 0; !skipBlock && i < bi->identifiers().size(); i++) {
                 if (bi->identifiers()[i].m_name == name) {
                     info.m_isResultSaved = true;
                     info.m_isStackAllocated = bi->identifiers()[i].m_needToAllocateOnStack;
@@ -960,7 +962,18 @@ InterpretedCodeBlock::IndexedIdentifierInfo InterpretedCodeBlock::indexedIdentif
 
 bool InterpretedCodeBlock::isVarNameVisibleFromParameterScope(const AtomicString& name)
 {
-    return isParameterName(name) || name == functionName() || name == m_context->staticStrings().arguments;
+    if (isParameterName(name) || name == m_context->staticStrings().arguments) {
+        return true;
+    }
+    // a function that does not bind its own name can have a body variable of that name
+    size_t idx = name == functionName() ? findVarName(name) : SIZE_MAX;
+    return idx != SIZE_MAX && !m_identifierInfos[idx].m_isExplicitlyDeclaredOrParameterName;
+}
+
+bool InterpretedCodeBlock::isBodyVarWithFunctionName(const AtomicString& name)
+{
+    size_t idx = name == functionName() ? findVarName(name) : SIZE_MAX;
+    return idx != SIZE_MAX && m_identifierInfos[idx].m_isVarDeclaration && !m_identifierInfos[idx].m_isExplicitlyDeclaredOrParameterName;
 }
 
 size_t InterpretedCodeBlock::findVarName(const AtomicString& name)

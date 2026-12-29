@@ -52,7 +52,7 @@ public:
             codeBlock->pushCode(InitializeByName(ByteCodeLOC(m_loc.index), value, m_functionName, false), context, m_loc.index);
         } else {
             auto binding = scope->indexedIdentifierInfo(m_functionName, context, true);
-            ASSERT(binding.m_isResultSaved && binding.m_type == InterpretedCodeBlock::IndexedIdentifierInfo::VarDeclared);
+            ASSERT(binding.m_isResultSaved && (binding.m_type == InterpretedCodeBlock::IndexedIdentifierInfo::VarDeclared || scope->isBodyVarWithFunctionName(m_functionName)));
             if (binding.m_isStackAllocated) {
                 codeBlock->pushCode(Move(ByteCodeLOC(m_loc.index), value, REGULAR_REGISTER_LIMIT + binding.m_index), context, m_loc.index);
             } else {

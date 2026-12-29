@@ -522,6 +522,9 @@ struct ASTScopeContext {
             if (isExplicitlyDeclaredOrParameterName) {
                 m_varNames[idx].setIsExplicitlyDeclaredOrParameterName(isExplicitlyDeclaredOrParameterName);
             }
+            if (isParameterName) {
+                m_varNames[idx].setIsParameterName(true);
+            }
             return;
         }
 

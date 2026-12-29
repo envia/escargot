@@ -5588,7 +5588,7 @@ public:
         BEGIN_FUNCTION_SCANNING(fnName);
 
         if (!isTopScope && !annexBBlockFunction) {
-            this->currentScopeContext->insertVarName(fnName, 0, false);
+            this->currentScopeContext->insertVarName(fnName, 0, false, false);
         }
 
         this->currentScopeContext->m_isAsync = isAsync;
@@ -5727,7 +5727,7 @@ public:
         BEGIN_FUNCTION_SCANNING(fnName);
 
         if (id) {
-            this->currentScopeContext->insertVarName(fnName, 0, false);
+            this->currentScopeContext->insertVarName(fnName, 0, false, false);
         }
 
         this->currentScopeContext->m_nodeType = ASTNodeType::FunctionExpression;

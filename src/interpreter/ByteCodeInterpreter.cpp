@@ -5886,7 +5886,8 @@ NEVER_INLINE InterpreterSlowPath::Continuation InterpreterSlowPath::blockOperati
             auto& iv = blockInfo->identifiers();
             auto siz = iv.size();
             for (size_t i = 0; i < siz; i++) {
-                bool isParameterCopy = isParameterBodyScope && byteCodeBlock->m_codeBlock->isParameterName(iv[i].m_name);
+                bool isParameterCopy = isParameterBodyScope
+                    && (byteCodeBlock->m_codeBlock->isParameterName(iv[i].m_name) || byteCodeBlock->m_codeBlock->isBodyVarWithFunctionName(iv[i].m_name));
                 bool isParameterEvalBodyArguments = isParameterBodyScope
                     && byteCodeBlock->m_codeBlock->hasEvalInParameter() && byteCodeBlock->m_codeBlock->isArrowFunctionExpression()
                     && iv[i].m_name == byteCodeBlock->m_codeBlock->context()->staticStrings().arguments;
