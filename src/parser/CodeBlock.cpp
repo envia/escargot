@@ -469,8 +469,8 @@ std::pair<bool, size_t> InterpretedCodeBlock::tryCaptureIdentifiersFromChildCode
 
     if (UNLIKELY(blockIndex < m_functionBodyBlockIndex)) {
         // case for functions located in parameters
-        if (!isParameterName(name) && name != m_context->staticStrings().arguments) {
-            // it's possible to access parameter or arguments object of upper function
+        if (!isVarNameVisibleFromParameterScope(name)) {
+            // it's possible to access parameter, arguments object, or name of upper function
             return std::make_pair(false, SIZE_MAX);
         }
     }
